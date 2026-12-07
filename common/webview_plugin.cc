@@ -340,12 +340,18 @@ namespace webview_cef {
 			result(cursorAction(values, name), nullptr);
 		}
 		else if (name.compare("sendTouchEvent") == 0) {
+			if (!values || webview_value_get_len(values) != 7) {
+				result(0, nullptr);
+				return;
+			}
 			int browserId = int(webview_value_get_int(webview_value_get_list_value(values, 0)));
 			auto type = webview_value_get_int(webview_value_get_list_value(values, 1));
 			auto id = webview_value_get_int(webview_value_get_list_value(values, 2));
-			auto x = webview_value_get_int(webview_value_get_list_value(values, 3));
-			auto y = webview_value_get_int(webview_value_get_list_value(values, 4));
-			m_handler->sendTouchEvent(browserId, (int)type, (int)id, (int)x, (int)y);
+			auto x = webview_value_get_double(webview_value_get_list_value(values, 3));
+			auto y = webview_value_get_double(webview_value_get_list_value(values, 4));
+			auto radiusX = webview_value_get_double(webview_value_get_list_value(values, 5));
+			auto radiusY = webview_value_get_double(webview_value_get_list_value(values, 6));
+			m_handler->sendTouchEvent(browserId, (int)type, (int)id, (float)x, (float)y, (float)radiusX, (float)radiusY);
 			result(1, nullptr);
 		}
 		else if (name.compare("setScrollDelta") == 0) {

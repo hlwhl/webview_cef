@@ -177,7 +177,7 @@ public:
     // touchstart/touchmove/touchend instead of synthesised mouse events.
     // type: 0=down, 1=up, 2=move, 3=cancel. id is the Flutter pointer id, so
     // each finger becomes its own CEF touch point.
-    void sendTouchEvent(int browserId, int type, int id, int x, int y);
+    void sendTouchEvent(int browserId, int type, int id, float x, float y, float radiusX, float radiusY);
     void sendKeyEvent(CefKeyEvent& ev);
     void loadUrl(int browserId, std::string url);
     void goForward(int browserId);

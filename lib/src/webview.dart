@@ -31,6 +31,9 @@ const int eventFlagIsKeyPad = 1 << 9;
 const int eventFlagIsLeft = 1 << 10;
 const int eventFlagIsRight = 1 << 11;
 
+/// Order matches the native side: 0=down, 1=up, 2=move, 3=cancel.
+enum _TouchType { down, up, move, cancel }
+
 class WebViewController extends ValueNotifier<bool> {
   WebViewController(this._pluginChannel, this._index, {Widget? loading})
       : super(false) {
@@ -276,20 +279,26 @@ class WebViewController extends ValueNotifier<bool> {
 
   /// Forwards a real touch contact to CEF.
   ///
-  /// [type] is 0=down, 1=up, 2=move, 3=cancel; [id] is the Flutter pointer id,
-  /// which CEF uses to track concurrent contacts, so passing it through
-  /// unchanged is what gives multi-touch. Deliberately separate from the
-  /// cursor* methods so the page receives touch events rather than
-  /// synthesised mouse ones.
-  Future<void> sendTouchEvent(int type, int id, Offset position) async {
+  /// [ev.pointer] is the Flutter pointer id, which CEF uses to track
+  /// concurrent contacts, so passing it through unchanged is what gives
+  /// multi-touch. Deliberately separate from the cursor* methods so the page
+  /// receives touch events rather than synthesised mouse ones.
+  Future<void> _sendTouchEvent(_TouchType type, PointerEvent ev) async {
     // Touch can arrive while the browser is still being created; drop it
     // rather than assert. The native side ignores moves/releases for presses
     // it never saw.
     if (_isDisposed || !value) {
       return;
     }
-    return _pluginChannel.invokeMethod('sendTouchEvent',
-        [_browserId, type, id, position.dx.round(), position.dy.round()]);
+    return _pluginChannel.invokeMethod('sendTouchEvent', [
+      _browserId,
+      type.index,
+      ev.pointer,
+      ev.localPosition.dx,
+      ev.localPosition.dy,
+      ev.radiusMajor,
+      ev.radiusMinor,
+    ]);
   }
 
   /// Sets the horizontal and vertical scroll delta.
@@ -602,28 +611,28 @@ class WebViewState extends State<WebView> with WebeViewTextInput {
               });
             }
             if (ev.kind == PointerDeviceKind.touch) {
-              _controller.sendTouchEvent(0, ev.pointer, ev.localPosition);
+              _controller._sendTouchEvent(_TouchType.down, ev);
               return;
             }
             _controller._cursorClickDown(ev.localPosition);
           },
           onPointerUp: (ev) {
             if (ev.kind == PointerDeviceKind.touch) {
-              _controller.sendTouchEvent(1, ev.pointer, ev.localPosition);
+              _controller._sendTouchEvent(_TouchType.up, ev);
               return;
             }
             _controller._cursorClickUp(ev.localPosition);
           },
           onPointerMove: (ev) {
             if (ev.kind == PointerDeviceKind.touch) {
-              _controller.sendTouchEvent(2, ev.pointer, ev.localPosition);
+              _controller._sendTouchEvent(_TouchType.move, ev);
               return;
             }
             _controller._cursorDragging(ev.localPosition);
           },
           onPointerCancel: (ev) {
             if (ev.kind == PointerDeviceKind.touch) {
-              _controller.sendTouchEvent(3, ev.pointer, ev.localPosition);
+              _controller._sendTouchEvent(_TouchType.cancel, ev);
             }
           },
           onPointerSignal: (signal) {
