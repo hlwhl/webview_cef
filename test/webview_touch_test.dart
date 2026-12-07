@@ -27,9 +27,10 @@ void main() {
   });
 
   Future<void> pumpWebView(WidgetTester tester) async {
-    final WebViewController controller = WebviewManager().createWebView();
+    late final WebViewController controller;
     await tester.runAsync(() async {
       await WebviewManager().initialize();
+      controller = WebviewManager().createWebView();
       await controller.initialize('about:blank');
     });
     await tester.pumpWidget(Directionality(
