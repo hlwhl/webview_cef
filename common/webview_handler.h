@@ -35,9 +35,6 @@ struct browser_info{
     // right after creation is lost; we re-apply it once the first frame lands.
     bool wants_focus = false;
     bool focus_reasserted = false;
-    // Touch ids CEF has seen a PRESSED for, so a move/release/cancel whose
-    // press was dropped (e.g. it arrived before the browser existed) is never
-    // sent for a contact Chromium doesn't know about.
     std::unordered_set<int> touch_ids;
 };
 
@@ -173,10 +170,6 @@ public:
     void changeSize(int browserId, float a_dpi, int width, int height);
     void cursorClick(int browserId, int x, int y, bool up);
     void cursorMove(int browserId, int x, int y, bool dragging);
-    // Real touch input, kept off the mouse path so the page receives
-    // touchstart/touchmove/touchend instead of synthesised mouse events.
-    // type: 0=down, 1=up, 2=move, 3=cancel. id is the Flutter pointer id, so
-    // each finger becomes its own CEF touch point.
     void sendTouchEvent(int browserId, int type, int id, float x, float y, float radiusX, float radiusY);
     void sendKeyEvent(CefKeyEvent& ev);
     void loadUrl(int browserId, std::string url);
