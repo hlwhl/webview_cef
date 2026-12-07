@@ -88,9 +88,10 @@ class WebViewController extends ValueNotifier<bool> {
           // (ExecuteJSCallbackFunc passes only the callback id and the
           // result), so the failure has to travel in the payload. Callers
           // that use external.jsCmd do receive the flag, with the JSON as a
-          // string, so it must stay true. The {"ok": false, "error": ...} shape is
-          // reserved for failures the plugin generates itself; there is no
-          // success counterpart, since handlers reply with whatever they like.
+          // string, so it must stay true. The {"ok": false, "error": ...}
+          // shape is reserved for failures the plugin generates itself; there
+          // is no success counterpart, since handlers reply with whatever they
+          // like.
           //
           // Replied to unconditionally: the browser allocates a request id for
           // every message, so callbackId cannot tell us whether the page passed
