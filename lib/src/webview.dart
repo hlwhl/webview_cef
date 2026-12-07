@@ -84,10 +84,11 @@ class WebViewController extends ValueNotifier<bool> {
           // than dropping it, or its callback is never called and the caller
           // hangs silently.
           //
-          // The failure has to travel in the payload: the |error| flag is not
-          // forwarded to the page (ExecuteJSCallbackFunc passes only the
-          // callback id and the result). It is still set to true so the call
-          // says what it means. The {"ok": false, "error": ...} shape is
+          // For JavascriptChannel calls the |error| flag is dropped
+          // (ExecuteJSCallbackFunc passes only the callback id and the
+          // result), so the failure has to travel in the payload. Callers
+          // that use external.jsCmd do receive the flag, with the JSON as a
+          // string, so it must stay true. The {"ok": false, "error": ...} shape is
           // reserved for failures the plugin generates itself; there is no
           // success counterpart, since handlers reply with whatever they like.
           //
@@ -109,7 +110,7 @@ class WebViewController extends ValueNotifier<bool> {
             callbackId,
             _browserId,
             frameId,
-          ]);
+          ]).catchError((Object e) => debugPrint('Error reply failed: $e'));
         }
       };
 
