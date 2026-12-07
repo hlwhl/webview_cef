@@ -84,22 +84,32 @@ class WebViewController extends ValueNotifier<bool> {
           // than dropping it, or its callback is never called and the caller
           // hangs silently.
           //
-          // The failure has to travel in the payload: sendJavaScriptChannelCallBack's
-          // |error| flag is not forwarded to the page (ExecuteJSCallbackFunc
-          // passes only the callback id and the result).
+          // The failure has to travel in the payload: the |error| flag is not
+          // forwarded to the page (ExecuteJSCallbackFunc passes only the
+          // callback id and the result). It is still set to true so the call
+          // says what it means. The {"ok": false, "error": ...} shape is
+          // reserved for failures the plugin generates itself; there is no
+          // success counterpart, since handlers reply with whatever they like.
           //
           // Replied to unconditionally: the browser allocates a request id for
           // every message, so callbackId cannot tell us whether the page passed
           // a callback. For a page that did not, ExecuteJSCallbackFunc drops
           // the reply.
-          sendJavaScriptChannelCallBack(
-              true,
-              jsonEncode({
-                'ok': false,
-                'error': 'no such channel: $channelName',
-              }),
-              callbackId,
-              frameId);
+          //
+          // Invoked directly rather than through sendJavaScriptChannelCallBack,
+          // whose assert(value) can fire here: messages are routed once
+          // onBrowserCreated has run, which is before initialize() sets value.
+          // _browserId is always set by then.
+          if (_isDisposed) {
+            return;
+          }
+          _pluginChannel.invokeMethod('sendJavaScriptChannelCallBack', [
+            true,
+            jsonEncode({'ok': false, 'error': 'no such channel: $channelName'}),
+            callbackId,
+            _browserId,
+            frameId,
+          ]);
         }
       };
 

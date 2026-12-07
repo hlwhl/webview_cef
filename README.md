@@ -259,6 +259,8 @@ controller.setJavaScriptChannels({
 });
 ```
 
+The reply string is passed to the page as-is; the plugin imposes no format on it. The one exception: a message sent to a channel that has no registered handler gets the reply `{"ok": false, "error": "no such channel: <name>"}`. That shape is reserved for errors the plugin generates itself, and there is no matching success envelope.
+
 ### Cookies
 
 ```dart
