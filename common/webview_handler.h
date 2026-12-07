@@ -10,6 +10,7 @@
 #include <functional>
 #include <list>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "webview_cookieVisitor.h"
 
@@ -34,6 +35,10 @@ struct browser_info{
     // right after creation is lost; we re-apply it once the first frame lands.
     bool wants_focus = false;
     bool focus_reasserted = false;
+    // Touch ids CEF has seen a PRESSED for, so a move/release/cancel whose
+    // press was dropped (e.g. it arrived before the browser existed) is never
+    // sent for a contact Chromium doesn't know about.
+    std::unordered_set<int> touch_ids;
 };
 
 class WebviewHandler : public CefClient,

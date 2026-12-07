@@ -384,6 +384,14 @@ void WebviewHandler::sendTouchEvent(int browserId, int type, int id, int x, int 
         case 3: ev.type = CEF_TET_CANCELLED; break;
         default: return;
     }
+    auto& touch_ids = it->second.touch_ids;
+    if (ev.type == CEF_TET_PRESSED) {
+        touch_ids.insert(id);
+    } else if (!touch_ids.count(id)) {
+        return;
+    } else if (ev.type != CEF_TET_MOVED) {
+        touch_ids.erase(id);
+    }
     // CEF tracks concurrent contacts by id, so passing Flutter's pointer id
     // through unchanged is what makes multi-touch work.
     ev.id = id;

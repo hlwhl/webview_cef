@@ -282,10 +282,12 @@ class WebViewController extends ValueNotifier<bool> {
   /// cursor* methods so the page receives touch events rather than
   /// synthesised mouse ones.
   Future<void> sendTouchEvent(int type, int id, Offset position) async {
-    if (_isDisposed) {
+    // Touch can arrive while the browser is still being created; drop it
+    // rather than assert. The native side ignores moves/releases for presses
+    // it never saw.
+    if (_isDisposed || !value) {
       return;
     }
-    assert(value);
     return _pluginChannel.invokeMethod('sendTouchEvent',
         [_browserId, type, id, position.dx.round(), position.dy.round()]);
   }
