@@ -10,8 +10,7 @@
 #include <chrono>
 #include <unordered_map>
 #include <cstdint>
-#include <algorithm>
-#include <cctype>
+#include <regex>
 
 #include "include/base/cef_callback.h"
 #include "include/cef_app.h"
@@ -219,26 +218,28 @@ void WebviewHandler::OnLoadError(CefRefPtr<CefBrowser> browser,
     frame->LoadURL(GetDataURI(ss.str(), "text/html"));
 }
 
-// Names are spliced into the injected source, so only plain identifiers are accepted
+// Names are spliced into the injected source, so only dotted identifiers are accepted.
+// Kept in step with _validChannelNames in lib/src/webview_javascript.dart.
 static bool IsValidJavaScriptChannelName(const std::string& name)
 {
-    auto isStart = [](unsigned char c) { return std::isalpha(c) || c == '_' || c == '$'; };
-    return !name.empty() && isStart(name[0]) &&
-           std::all_of(name.begin() + 1, name.end(), [&](unsigned char c) { return isStart(c) || std::isdigit(c); });
+    static const std::regex pattern(R"(^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$)");
+    return std::regex_match(name, pattern);
 }
 
+// Each channel gets its own try, so one failing assignment can't drop the rest. A target
+// already holding something other than a function (say window.location) is left alone,
+// since assigning it could navigate, and re-injection would then repeat that on every load.
 static std::string GetJavaScriptChannelsCode(const std::set<std::string>& channels)
 {
-    std::string extensionCode = "try{";
+    std::string extensionCode;
     for(auto& channel : channels)
     {
-        extensionCode += "window.";
-        extensionCode += channel;
-        extensionCode += " = (e,r) => {external.JavaScriptChannel('";
-        extensionCode += channel;
-        extensionCode += "',e,r)};";
+        const std::string target = "window." + channel;
+        extensionCode += "try{if(['undefined','function'].includes(typeof " + target + ")){" +
+                         target + " = (e,r) => {external.JavaScriptChannel('" + channel + "',e,r)};" +
+                         "}else{console.log('JavaScript channel " + channel + " is already in use');}" +
+                         "}catch(e){console.log(e);}";
     }
-    extensionCode += "}catch(e){console.log(e);}";
     return extensionCode;
 }
 

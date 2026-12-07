@@ -14,7 +14,8 @@ class JavascriptMessage {
   final String frameId;
 }
 
-final RegExp _validChannelNames = RegExp('^[a-zA-Z_][a-zA-Z0-9.]*\$');
+final RegExp _validChannelNames = RegExp(
+    r'^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$');
 
 /// A named channel for receiving messaged from JavaScript code running inside a web view.
 class JavascriptChannel {
@@ -31,10 +32,10 @@ class JavascriptChannel {
   /// Passing this channel object as part of a [WebView.javascriptChannels] adds a channel object to
   /// the Javascript window object's property named `name`.
   ///
-  /// The name must start with a letter or underscore(_), followed by any combination of those
-  /// characters plus digits.
+  /// The name must be a JavaScript identifier, optionally dotted (such as `App.bridge`).
+  /// The native side applies the same rule.
   ///
-  /// Note that any JavaScript existing `window` property with this name will be overriden.
+  /// An existing `window` property with this name is replaced only if it holds a function.
   ///
   /// See also [WebView.javascriptChannels] for more details on the channel registration mechanism.
   final String name;
