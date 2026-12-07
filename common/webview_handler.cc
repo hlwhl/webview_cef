@@ -371,6 +371,13 @@ void WebviewHandler::cursorClick(int browserId, int x, int y, bool up)
 
 void WebviewHandler::sendTouchEvent(int browserId, int type, int id, float x, float y, float radiusX, float radiusY)
 {
+#ifndef OS_MAC
+    // browser_map_ and the touch ids in it belong to the UI thread
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::sendTouchEvent, this, browserId, type, id, x, y, radiusX, radiusY));
+        return;
+    }
+#endif
     auto it = browser_map_.find(browserId);
     if (it == browser_map_.end()) {
         return;
