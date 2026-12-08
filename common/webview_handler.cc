@@ -370,6 +370,54 @@ void WebviewHandler::cursorClick(int browserId, int x, int y, bool up)
     }
 }
 
+void WebviewHandler::sendTouchEvent(int browserId, int type, int id, float x, float y, float radiusX, float radiusY)
+{
+#ifndef OS_MAC
+    // browser_map_ and the touch ids in it belong to the UI thread
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::sendTouchEvent, this, browserId, type, id, x, y, radiusX, radiusY));
+        return;
+    }
+#endif
+    auto it = browser_map_.find(browserId);
+    if (it == browser_map_.end()) {
+        return;
+    }
+
+    CefTouchEvent ev;
+    switch (type) {
+        case 0: ev.type = CEF_TET_PRESSED; break;
+        case 1: ev.type = CEF_TET_RELEASED; break;
+        case 2: ev.type = CEF_TET_MOVED; break;
+        case 3: ev.type = CEF_TET_CANCELLED; break;
+        default: return;
+    }
+    auto& touch_ids = it->second.touch_ids;
+    if (ev.type == CEF_TET_PRESSED) {
+        touch_ids.insert(id);
+    } else if (!touch_ids.count(id)) {
+        return;
+    } else if (ev.type != CEF_TET_MOVED) {
+        touch_ids.erase(id);
+    }
+    // CEF tracks concurrent contacts by id, so passing Flutter's pointer id
+    // through unchanged is what makes multi-touch work.
+    ev.id = id;
+    ev.x = x;
+    ev.y = y;
+    // 0 (what embedders without contact size report) means "unknown" to Chromium.
+    ev.radius_x = radiusX;
+    ev.radius_y = radiusY;
+    ev.rotation_angle = 0;
+    // Not every Flutter embedder reports pressure for touch (the Linux one
+    // doesn't), and 0 would read as "no contact", so report full pressure.
+    ev.pressure = 1.0f;
+    ev.modifiers = EVENTFLAG_NONE;
+    ev.pointer_type = CEF_POINTER_TYPE_TOUCH;
+
+    it->second.browser->GetHost()->SendTouchEvent(ev);
+}
+
 void WebviewHandler::cursorMove(int browserId, int x , int y, bool dragging)
 {
     auto it = browser_map_.find(browserId);

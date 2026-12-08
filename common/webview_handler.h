@@ -10,6 +10,7 @@
 #include <functional>
 #include <list>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "webview_cookieVisitor.h"
 
@@ -34,6 +35,7 @@ struct browser_info{
     // right after creation is lost; we re-apply it once the first frame lands.
     bool wants_focus = false;
     bool focus_reasserted = false;
+    std::unordered_set<int> touch_ids;
 };
 
 class WebviewHandler : public CefClient,
@@ -168,6 +170,7 @@ public:
     void changeSize(int browserId, float a_dpi, int width, int height);
     void cursorClick(int browserId, int x, int y, bool up);
     void cursorMove(int browserId, int x, int y, bool dragging);
+    void sendTouchEvent(int browserId, int type, int id, float x, float y, float radiusX, float radiusY);
     void sendKeyEvent(CefKeyEvent& ev);
     void loadUrl(int browserId, std::string url);
     void goForward(int browserId);
