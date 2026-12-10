@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:webview_cef/src/webview_inject_user_script.dart';
@@ -52,6 +51,14 @@ class WebviewManager extends ValueNotifier<bool> {
     if (browserId > 0) {
       _webViews.remove(browserId);
     }
+  }
+
+  /// Drops the bookkeeping [createWebView] set up for a controller that never
+  /// reached [onBrowserCreated], so one created and disposed without a
+  /// successful initialize does not leak an entry here.
+  void removePendingWebView(int browserIndex) {
+    _tempWebViews.remove(browserIndex);
+    _tempInjectUserScripts.remove(browserIndex);
   }
 
   WebviewManager._internal() : super(false);
@@ -130,7 +137,9 @@ class WebviewManager extends ValueNotifier<bool> {
             call.arguments['channel'] as String,
             call.arguments['message'] as String,
             call.arguments['callbackId'] as String,
-            call.arguments['frameId'] as String);
+            call.arguments['frameId'] as String,
+            call.arguments['frameUrl'] as String? ?? '',
+            call.arguments['isMainFrame'] as bool? ?? true);
         return;
       case 'onTooltip':
         int browserId = call.arguments['browserId'] as int;

@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 
 class WebviewTooltip {
   WebviewTooltip(BuildContext context) {
@@ -14,7 +14,7 @@ class WebviewTooltip {
   Offset cursorOffset = Offset.zero;
   late RenderBox _box;
   final TextStyle _textStyle =
-      const TextStyle(color: Colors.black, fontSize: 14);
+      const TextStyle(color: Color(0xFF000000), fontSize: 14);
 
   void _buildOverlayEntry(String text) {
     //往Overlay中插入插入OverlayEntry
@@ -51,24 +51,20 @@ class WebviewTooltip {
         return Positioned(
           top: cursorOffset.dy,
           left: cursorOffset.dx,
-          child: Material(
-            color: Colors.transparent,
-            child: Container(
-              width: textPainter.width + 16,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: const BorderRadius.all(Radius.circular(4)),
-                boxShadow: [
-                  BoxShadow(
-                      blurRadius: 2, color: Colors.black.withValues(alpha: .2))
-                ],
-              ),
-              child: RichText(
-                text: TextSpan(text: text, style: _textStyle),
-                maxLines: 5,
-                overflow: TextOverflow.ellipsis,
-              ),
+          child: Container(
+            width: textPainter.width + 16,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFFFF),
+              borderRadius: const BorderRadius.all(Radius.circular(4)),
+              boxShadow: [
+                BoxShadow(blurRadius: 2, color: const Color(0x33000000))
+              ],
+            ),
+            child: RichText(
+              text: TextSpan(text: text, style: _textStyle),
+              maxLines: 5,
+              overflow: TextOverflow.ellipsis,
             ),
           ),
         );

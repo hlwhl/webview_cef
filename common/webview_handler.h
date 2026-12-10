@@ -11,6 +11,7 @@
 #include <list>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "webview_cookieVisitor.h"
 
@@ -38,6 +39,7 @@ struct browser_info{
     // Names given to setJavaScriptChannels. Their globals live in the document,
     // so they are injected again whenever the main frame starts a new one.
     std::set<std::string> js_channels;
+    std::unordered_set<int> touch_ids;
 };
 
 class WebviewHandler : public CefClient,
@@ -62,7 +64,7 @@ public:
     std::function<void(int browserId, bool editable)> onFocusedNodeChangeMessage;
     std::function<void(int browserId, int32_t x, int32_t y, int32_t height)> onImeCompositionRangeChangedMessage;
     //webpage message
-    std::function<void(std::string, std::string, std::string, int browserId, std::string)> onJavaScriptChannelMessage;
+    std::function<void(std::string, std::string, std::string, int browserId, std::string, std::string, bool)> onJavaScriptChannelMessage;
     std::function<void(int browserId, std::string url)> onLoadStart;
     std::function<void(int browserId, std::string url)> onLoadEnd;
     
@@ -172,6 +174,7 @@ public:
     void changeSize(int browserId, float a_dpi, int width, int height);
     void cursorClick(int browserId, int x, int y, bool up);
     void cursorMove(int browserId, int x, int y, bool dragging);
+    void sendTouchEvent(int browserId, int type, int id, float x, float y, float radiusX, float radiusY);
     void sendKeyEvent(CefKeyEvent& ev);
     void loadUrl(int browserId, std::string url);
     void goForward(int browserId);

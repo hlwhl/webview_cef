@@ -84,7 +84,8 @@ bool WebviewHandler::OnProcessMessageReceived(
 	    }
 
         onJavaScriptChannelMessage(
-            fun_name,param,stringpatch::to_string(js_callback_id), browser->GetIdentifier(), frame->GetIdentifier().ToString());
+            fun_name,param,stringpatch::to_string(js_callback_id), browser->GetIdentifier(), frame->GetIdentifier().ToString(),
+            frame->GetURL().ToString(), frame->IsMain());
     }
     else if(message_name == kEvaluateCallbackMessage){
         CefString callbackId = message->GetArgumentList()->GetString(0);
@@ -226,21 +227,30 @@ static bool IsValidJavaScriptChannelName(const std::string& name)
     return std::regex_match(name, pattern);
 }
 
-// Each channel gets its own try, so one failing assignment can't drop the rest. A target
-// already holding something other than a function (say window.location) is left alone,
-// since assigning it could navigate, and re-injection would then repeat that on every load.
+// Each channel gets its own try, so one failing assignment can't drop the rest. Missing
+// parents of a dotted name (window.App for App.bridge) are created, as a new document has
+// none of them yet; a parent that isn't an object is left alone. A target already holding
+// something other than a function (say window.location) is left alone too, since assigning
+// it could navigate, and re-injection would then repeat that on every load.
 static std::string GetJavaScriptChannelsCode(const std::set<std::string>& channels)
 {
-    std::string extensionCode;
+    std::string extensionCode = R"((()=>{const add=n=>{try{
+        const path=n.split('.'),leaf=path.pop();
+        let owner=window;
+        for(const part of path){
+            if(owner[part]===undefined)owner[part]={};
+            owner=owner[part];
+            if(Object(owner)!==owner)break;
+        }
+        if(Object(owner)===owner&&['undefined','function'].includes(typeof owner[leaf])){
+            owner[leaf]=(e,r)=>{external.JavaScriptChannel(n,e,r)};
+        }else{console.log('JavaScript channel '+n+' is already in use');}
+    }catch(e){console.log(e);}};)";
     for(auto& channel : channels)
     {
-        const std::string target = "window." + channel;
-        extensionCode += "try{if(['undefined','function'].includes(typeof " + target + ")){" +
-                         target + " = (e,r) => {external.JavaScriptChannel('" + channel + "',e,r)};" +
-                         "}else{console.log('JavaScript channel " + channel + " is already in use');}" +
-                         "}catch(e){console.log(e);}";
+        extensionCode += "add('" + channel + "');";
     }
-    return extensionCode;
+    return extensionCode + "})();";
 }
 
 void WebviewHandler::OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
@@ -401,6 +411,54 @@ void WebviewHandler::cursorClick(int browserId, int x, int y, bool up)
             it->second.browser->GetHost()->SendMouseClickEvent(ev, CefBrowserHost::MouseButtonType::MBT_LEFT, up, 1);
         }
     }
+}
+
+void WebviewHandler::sendTouchEvent(int browserId, int type, int id, float x, float y, float radiusX, float radiusY)
+{
+#ifndef OS_MAC
+    // browser_map_ and the touch ids in it belong to the UI thread
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::sendTouchEvent, this, browserId, type, id, x, y, radiusX, radiusY));
+        return;
+    }
+#endif
+    auto it = browser_map_.find(browserId);
+    if (it == browser_map_.end()) {
+        return;
+    }
+
+    CefTouchEvent ev;
+    switch (type) {
+        case 0: ev.type = CEF_TET_PRESSED; break;
+        case 1: ev.type = CEF_TET_RELEASED; break;
+        case 2: ev.type = CEF_TET_MOVED; break;
+        case 3: ev.type = CEF_TET_CANCELLED; break;
+        default: return;
+    }
+    auto& touch_ids = it->second.touch_ids;
+    if (ev.type == CEF_TET_PRESSED) {
+        touch_ids.insert(id);
+    } else if (!touch_ids.count(id)) {
+        return;
+    } else if (ev.type != CEF_TET_MOVED) {
+        touch_ids.erase(id);
+    }
+    // CEF tracks concurrent contacts by id, so passing Flutter's pointer id
+    // through unchanged is what makes multi-touch work.
+    ev.id = id;
+    ev.x = x;
+    ev.y = y;
+    // 0 (what embedders without contact size report) means "unknown" to Chromium.
+    ev.radius_x = radiusX;
+    ev.radius_y = radiusY;
+    ev.rotation_angle = 0;
+    // Not every Flutter embedder reports pressure for touch (the Linux one
+    // doesn't), and 0 would read as "no contact", so report full pressure.
+    ev.pressure = 1.0f;
+    ev.modifiers = EVENTFLAG_NONE;
+    ev.pointer_type = CEF_POINTER_TYPE_TOUCH;
+
+    it->second.browser->GetHost()->SendTouchEvent(ev);
 }
 
 void WebviewHandler::cursorMove(int browserId, int x , int y, bool dragging)
@@ -712,6 +770,9 @@ void WebviewHandler::setJavaScriptChannels(int browserId, const std::vector<std:
             std::cerr << "webview_cef: ignoring invalid JavaScript channel name '" << channel << "'" << std::endl;
         }
     }
+    if(bit->second.js_channels.empty()){
+        return;
+    }
     executeJavaScript(browserId, GetJavaScriptChannelsCode(bit->second.js_channels));
 }
 
@@ -723,15 +784,16 @@ void WebviewHandler::sendJavaScriptChannelCallBack(const bool error, const std::
     args->SetBool(1, error);
     args->SetString(2, result);
     auto bit = browser_map_.find(browserId);
-    if(bit != browser_map_.end()){
-        int64_t frameIdInt = atoll(frameId.c_str());
-
-        CefRefPtr<CefFrame> frame = bit->second.browser->GetMainFrame();
-
+    if(bit != browser_map_.end() && bit->second.browser.get()){
+        // Look the frame up by the identifier the call came in with. Comparing
+        // against GetMainFrame() only meant a call made from an iframe was
+        // never answered: the page's callback was never called, and stayed on
+        // that frame's window.
+        //
         // CefFrame::GetIdentifier() returns a string identifier in current CEF
-        // (since CEF 122) on every platform.
-        bool identifierMatch = std::stoll(frame->GetIdentifier().ToString()) == frameIdInt;
-        if (identifierMatch)
+        // (since CEF 122) on every platform, which is what frameId carries.
+        CefRefPtr<CefFrame> frame = bit->second.browser->GetFrameByIdentifier(frameId);
+        if (frame)
         {
             frame->SendProcessMessage(PID_RENDERER, message);
         }

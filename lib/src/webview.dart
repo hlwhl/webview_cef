@@ -1,7 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 
 import 'webview_manager.dart';
@@ -31,6 +32,9 @@ const int eventFlagIsKeyPad = 1 << 9;
 const int eventFlagIsLeft = 1 << 10;
 const int eventFlagIsRight = 1 << 11;
 
+/// Order matches the native side: 0=down, 1=up, 2=move, 3=cancel.
+enum _TouchType { down, up, move, cancel }
+
 class WebViewController extends ValueNotifier<bool> {
   WebViewController(this._pluginChannel, this._index, {Widget? loading})
       : super(false) {
@@ -43,8 +47,15 @@ class WebViewController extends ValueNotifier<bool> {
   Widget get webviewWidget => _webviewWidget;
   Widget get loadingWidget => _loadingWidget ?? const Text("loading...");
 
-  late Completer<void> _creatingCompleter;
+  // Created eagerly so [ready] and anything chained off it are usable before
+  // [initialize] is called — registering channels up front needs that.
+  Completer<void> _creatingCompleter = Completer<void>();
   Future<void> get ready => _creatingCompleter.future;
+  bool _initializeStarted = false;
+  bool _initializing = false;
+  // [_browserId] is `late`; this says whether the platform side has handed one
+  // back yet, because reading it before that throws.
+  bool _browserCreated = false;
   bool _isDisposed = false;
   bool _focusEditable = false;
 
@@ -58,12 +69,49 @@ class WebViewController extends ValueNotifier<bool> {
   WebviewEventsListener? get listener => _listener;
 
   get onJavascriptChannelMessage => (final String channelName,
-          final String message, final String callbackId, final String frameId) {
+          final String message,
+          final String callbackId,
+          final String frameId,
+          final String frameUrl,
+          final bool isMainFrame) {
         if (_javascriptChannels.containsKey(channelName)) {
-          _javascriptChannels[channelName]!.onMessageReceived(
-              JavascriptMessage(message, callbackId, frameId));
+          _javascriptChannels[channelName]!.onMessageReceived(JavascriptMessage(
+              message, callbackId, frameId,
+              frameUrl: frameUrl, isMainFrame: isMainFrame));
         } else {
           debugPrint('Channel "$channelName" is not exists');
+          // The page may be waiting on a reply. Answer with an error rather
+          // than dropping it, or its callback is never called and the caller
+          // hangs silently.
+          //
+          // For JavascriptChannel calls the |error| flag is dropped
+          // (ExecuteJSCallbackFunc passes only the callback id and the
+          // result), so the failure has to travel in the payload. Callers
+          // that use external.jsCmd do receive the flag, with the JSON as a
+          // string, so it must stay true. The {"ok": false, "error": ...}
+          // shape is reserved for failures the plugin generates itself; there
+          // is no success counterpart, since handlers reply with whatever they
+          // like.
+          //
+          // Replied to unconditionally: the browser allocates a request id for
+          // every message, so callbackId cannot tell us whether the page passed
+          // a callback. For a page that did not, ExecuteJSCallbackFunc drops
+          // the reply.
+          //
+          // Invoked directly rather than through sendJavaScriptChannelCallBack,
+          // whose assert(value) can fire here: messages are routed once
+          // onBrowserCreated has run, which is before initialize() sets value.
+          // _browserId is always set by then.
+          if (_isDisposed) {
+            return;
+          }
+          _pluginChannel.invokeMethod('sendJavaScriptChannelCallBack', [
+            true,
+            jsonEncode({'ok': false, 'error': 'no such channel: $channelName'}),
+            callbackId,
+            _browserId,
+            frameId,
+          ]).catchError((Object e) => debugPrint('Error reply failed: $e'));
         }
       };
 
@@ -78,19 +126,44 @@ class WebViewController extends ValueNotifier<bool> {
     if (_isDisposed) {
       return Future<void>.value();
     }
-    _creatingCompleter = Completer<void>();
+    // A second call while one is running would create a second browser, orphan
+    // the first and complete the same completer twice. It joins the first instead.
+    if (_initializing) {
+      return _creatingCompleter.future;
+    }
+    // Only replace it on a re-initialize; the first one is created with the
+    // controller so callers can chain off [ready] before this point.
+    if (_creatingCompleter.isCompleted) {
+      _creatingCompleter = Completer<void>();
+    }
+    _initializeStarted = true;
+    _initializing = true;
     try {
       await WebviewManager().ready;
       List args = await _pluginChannel.invokeMethod('create', url);
       _browserId = args[0] as int;
       _textureId = args[1] as int;
+      _browserCreated = true;
       WebviewManager().onBrowserCreated(_index, _browserId);
       await Future.delayed(const Duration(milliseconds: 50));
       _webviewWidget = WebView(this);
       value = true;
+      // Channels registered before initialize() have had no browser to inject
+      // their globals into until now. Driven from here rather than chained off
+      // [_creatingCompleter]: a failed attempt replaces that completer, so a
+      // continuation captured earlier is dropped and the retry that succeeds
+      // would inject nothing.
+      if (_javascriptChannels.isNotEmpty) {
+        await _pluginChannel.invokeMethod('setJavaScriptChannels',
+            [_browserId, _javascriptChannels.keys.toList()]);
+      }
       _creatingCompleter.complete();
-    } on PlatformException catch (e) {
-      _creatingCompleter.completeError(e);
+    } catch (e, stackTrace) {
+      // Any error, not only a PlatformException: one left uncaught would leave
+      // the completer pending, and dispose() waits on it
+      _creatingCompleter.completeError(e, stackTrace);
+    } finally {
+      _initializing = false;
     }
     return _creatingCompleter.future;
   }
@@ -101,11 +174,27 @@ class WebViewController extends ValueNotifier<bool> {
 
   @override
   Future<void> dispose() async {
-    await _creatingCompleter.future;
+    // Waiting on the completer is only meaningful once initialize() has begun;
+    // it is created with the controller, so on a never-initialized (or
+    // failed-early) controller this would otherwise never settle.
+    if (_initializeStarted) {
+      try {
+        await _creatingCompleter.future;
+      } catch (_) {
+        // initialize() failed; there is still local state to tear down.
+      }
+    }
     if (!_isDisposed) {
       _isDisposed = true;
-      WebviewManager().removeWebView(_browserId);
-      await _pluginChannel.invokeMethod('close', _browserId);
+      if (_browserCreated) {
+        WebviewManager().removeWebView(_browserId);
+        await _pluginChannel.invokeMethod('close', _browserId);
+      } else {
+        // Never initialized, or initialize() failed before 'create' returned:
+        // there is no browser to close and _browserId is unset, so reading it
+        // here would throw. Drop the pending registration instead.
+        WebviewManager().removePendingWebView(_index);
+      }
     }
     super.dispose();
   }
@@ -195,15 +284,27 @@ class WebViewController extends ValueNotifier<bool> {
     ]);
   }
 
+  /// Registers [channels] to receive messages from page JavaScript.
+  ///
+  /// Safe to call before [initialize]. Registration is Dart-side routing, and
+  /// [initialize] is what starts the page loading — so requiring a live browser
+  /// here would mean a script on the page could send a message before its
+  /// handler exists, and that message would be dropped.
   Future<void> setJavaScriptChannels(Set<JavascriptChannel> channels) async {
     if (_isDisposed) {
       return;
     }
-    assert(value);
     _assertJavascriptChannelNamesAreUnique(channels);
 
     for (var channel in channels) {
       _javascriptChannels[channel.name] = channel;
+    }
+
+    // Injecting the channel-name globals needs a browser, and there is none
+    // yet. [initialize] injects every registered channel once it has one;
+    // nothing is lost meanwhile, because inbound routing is already live.
+    if (!value) {
+      return;
     }
 
     return _pluginChannel.invokeMethod('setJavaScriptChannels',
@@ -272,6 +373,30 @@ class WebViewController extends ValueNotifier<bool> {
     assert(value);
     return _pluginChannel.invokeMethod('cursorClickUp',
         [_browserId, position.dx.round(), position.dy.round()]);
+  }
+
+  /// Forwards a real touch contact to CEF.
+  ///
+  /// [ev.pointer] is the Flutter pointer id, which CEF uses to track
+  /// concurrent contacts, so passing it through unchanged is what gives
+  /// multi-touch. Deliberately separate from the cursor* methods so the page
+  /// receives touch events rather than synthesised mouse ones.
+  Future<void> _sendTouchEvent(_TouchType type, PointerEvent ev) async {
+    // Touch can arrive while the browser is still being created; drop it
+    // rather than assert. The native side ignores moves/releases for presses
+    // it never saw.
+    if (_isDisposed || !value) {
+      return;
+    }
+    return _pluginChannel.invokeMethod('sendTouchEvent', [
+      _browserId,
+      type.index,
+      ev.pointer,
+      ev.localPosition.dx,
+      ev.localPosition.dy,
+      ev.radiusMajor,
+      ev.radiusMinor,
+    ]);
   }
 
   /// Sets the horizontal and vertical scroll delta.
@@ -583,13 +708,30 @@ class WebViewState extends State<WebView> with WebeViewTextInput {
                 }
               });
             }
+            if (ev.kind == PointerDeviceKind.touch) {
+              _controller._sendTouchEvent(_TouchType.down, ev);
+              return;
+            }
             _controller._cursorClickDown(ev.localPosition);
           },
           onPointerUp: (ev) {
+            if (ev.kind == PointerDeviceKind.touch) {
+              _controller._sendTouchEvent(_TouchType.up, ev);
+              return;
+            }
             _controller._cursorClickUp(ev.localPosition);
           },
           onPointerMove: (ev) {
+            if (ev.kind == PointerDeviceKind.touch) {
+              _controller._sendTouchEvent(_TouchType.move, ev);
+              return;
+            }
             _controller._cursorDragging(ev.localPosition);
+          },
+          onPointerCancel: (ev) {
+            if (ev.kind == PointerDeviceKind.touch) {
+              _controller._sendTouchEvent(_TouchType.cancel, ev);
+            }
           },
           onPointerSignal: (signal) {
             if (signal is PointerScrollEvent) {
