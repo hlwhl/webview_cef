@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
@@ -79,6 +80,38 @@ class WebViewController extends ValueNotifier<bool> {
               frameUrl: frameUrl, isMainFrame: isMainFrame));
         } else {
           debugPrint('Channel "$channelName" is not exists');
+          // The page may be waiting on a reply. Answer with an error rather
+          // than dropping it, or its callback is never called and the caller
+          // hangs silently.
+          //
+          // For JavascriptChannel calls the |error| flag is dropped
+          // (ExecuteJSCallbackFunc passes only the callback id and the
+          // result), so the failure has to travel in the payload. Callers
+          // that use external.jsCmd do receive the flag, with the JSON as a
+          // string, so it must stay true. The {"ok": false, "error": ...}
+          // shape is reserved for failures the plugin generates itself; there
+          // is no success counterpart, since handlers reply with whatever they
+          // like.
+          //
+          // Replied to unconditionally: the browser allocates a request id for
+          // every message, so callbackId cannot tell us whether the page passed
+          // a callback. For a page that did not, ExecuteJSCallbackFunc drops
+          // the reply.
+          //
+          // Invoked directly rather than through sendJavaScriptChannelCallBack,
+          // whose assert(value) can fire here: messages are routed once
+          // onBrowserCreated has run, which is before initialize() sets value.
+          // _browserId is always set by then.
+          if (_isDisposed) {
+            return;
+          }
+          _pluginChannel.invokeMethod('sendJavaScriptChannelCallBack', [
+            true,
+            jsonEncode({'ok': false, 'error': 'no such channel: $channelName'}),
+            callbackId,
+            _browserId,
+            frameId,
+          ]).catchError((Object e) => debugPrint('Error reply failed: $e'));
         }
       };
 
