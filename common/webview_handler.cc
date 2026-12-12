@@ -10,6 +10,7 @@
 #include <chrono>
 #include <unordered_map>
 #include <cstdint>
+#include <regex>
 
 #include "include/base/cef_callback.h"
 #include "include/cef_app.h"
@@ -218,8 +219,50 @@ void WebviewHandler::OnLoadError(CefRefPtr<CefBrowser> browser,
     frame->LoadURL(GetDataURI(ss.str(), "text/html"));
 }
 
+// Names are spliced into the injected source, so only dotted identifiers are accepted.
+// Kept in step with _validChannelNames in lib/src/webview_javascript.dart.
+static bool IsValidJavaScriptChannelName(const std::string& name)
+{
+    static const std::regex pattern(R"(^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$)");
+    return std::regex_match(name, pattern);
+}
+
+// Each channel gets its own try, so one failing assignment can't drop the rest. Missing
+// parents of a dotted name (window.App for App.bridge) are created, as a new document has
+// none of them yet; a parent that isn't an object is left alone. A target already holding
+// something other than a function (say window.location) is left alone too, since assigning
+// it could navigate, and re-injection would then repeat that on every load.
+static std::string GetJavaScriptChannelsCode(const std::set<std::string>& channels)
+{
+    std::string extensionCode = R"((()=>{const add=n=>{try{
+        const path=n.split('.'),leaf=path.pop();
+        let owner=window;
+        for(const part of path){
+            if(owner[part]===undefined)owner[part]={};
+            owner=owner[part];
+            if(Object(owner)!==owner)break;
+        }
+        if(Object(owner)===owner&&['undefined','function'].includes(typeof owner[leaf])){
+            owner[leaf]=(e,r)=>{external.JavaScriptChannel(n,e,r)};
+        }else{console.log('JavaScript channel '+n+' is already in use');}
+    }catch(e){console.log(e);}};)";
+    for(auto& channel : channels)
+    {
+        extensionCode += "add('" + channel + "');";
+    }
+    return extensionCode + "})();";
+}
+
 void WebviewHandler::OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                                  CefLoadHandler::TransitionType transition_type) {
+    // The channel globals went away with the previous document. Injected here,
+    // early in the new one, though not ahead of every script the page runs.
+    if(frame->IsMain()){
+        auto bit = browser_map_.find(browser->GetIdentifier());
+        if(bit != browser_map_.end() && !bit->second.js_channels.empty()){
+            frame->ExecuteJavaScript(GetJavaScriptChannelsCode(bit->second.js_channels), frame->GetURL(), 0);
+        }
+    }
     if(onLoadStart){
         onLoadStart(browser->GetIdentifier(), frame->GetURL());
     }
@@ -709,16 +752,28 @@ void WebviewHandler::visitUrlCookies(const std::string& domain, const bool& isHt
 
 void WebviewHandler::setJavaScriptChannels(int browserId, const std::vector<std::string> channels)
 {
-    std::string extensionCode = "try{";
-    for(auto& channel : channels)
-    {
-        extensionCode += channel;
-        extensionCode += " = (e,r) => {external.JavaScriptChannel('";
-        extensionCode += channel;
-        extensionCode += "',e,r)};";
+#ifndef OS_MAC
+    // The channel set is read again from OnLoadStart, which runs on the UI thread
+    if(!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::setJavaScriptChannels, this, browserId, channels));
+        return;
     }
-    extensionCode += "}catch(e){console.log(e);}";
-    executeJavaScript(browserId, extensionCode);
+#endif
+    auto bit = browser_map_.find(browserId);
+    if(bit == browser_map_.end()){
+        return;
+    }
+    for(auto& channel : channels){
+        if(IsValidJavaScriptChannelName(channel)){
+            bit->second.js_channels.insert(channel);
+        } else {
+            std::cerr << "webview_cef: ignoring invalid JavaScript channel name '" << channel << "'" << std::endl;
+        }
+    }
+    if(bit->second.js_channels.empty()){
+        return;
+    }
+    executeJavaScript(browserId, GetJavaScriptChannelsCode(bit->second.js_channels));
 }
 
 void WebviewHandler::sendJavaScriptChannelCallBack(const bool error, const std::string result, const std::string callbackId, const int browserId, const std::string frameId)
