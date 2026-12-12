@@ -1,5 +1,10 @@
-## Unreleased
+## 0.7.0
 - Touch input is now delivered to the page as real touch events (`touchstart`/`touchmove`/`touchend`/`touchcancel`) via CEF's touch pipeline instead of synthesised mouse clicks, with multi-touch support. Mouse and other pointer kinds are unchanged.
+- Added support for configuring CEF's root cache path from the embedder (`rootCachePath`), with Unicode-safe path resolution on Windows.
+- JS channels: kept channel globals across main-frame navigations (with dotted channel name support, `window.` assignment, and identifier validation), answered calls made from iframes and for unknown channels, and gave each JS channel callback a unique name.
+- Fixed `WebViewController` lifecycle so `initialize` and `dispose` are safe to call in any order.
+- Linux: dispatched native-to-Dart callbacks on the platform thread and configured CEF to use X11 when an X server is available.
+- eLinux: linked `flutter_wrapper_plugin` instead of the example's C++ client wrapper.
 
 ## 0.6.2
 - macOS: added universal (arm64 + x86_64) builds. `WEBVIEW_CEF_MACOS_ARCH` (`host`, `arm64`, `x86_64`, `universal`) is read by both `macos/scripts/download_cef.sh` and the podspec, so the prepared CEF slices and `EXCLUDED_ARCHS` always match; the framework, its ANGLE/SwiftShader dylibs, `libcef_dll_wrapper.a`, and the helper executable are merged with `lipo` and verified, and the helper embed phase fails the build if the helper does not cover every architecture being built.
