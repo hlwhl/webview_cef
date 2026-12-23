@@ -4,11 +4,30 @@
 #include <flutter_linux/flutter_linux.h>
 #include <gtk/gtk.h>
 
-struct WebviewCefTexture{
-    FlPixelBufferTexture parent_instance;
-    uint8_t *buffer = nullptr; // your pixel buffer.
+#include <mutex>
+#include <utility>
+#include <vector>
+#include <webview_plugin.h>
+
+struct WebviewCefFrame {
+    std::vector<uint8_t> rgba;
     uint32_t width = 0;
     uint32_t height = 0;
+};
+
+// CEF paints on its own thread while Flutter's raster thread uploads, and
+// Flutter keeps reading the pixels after copy_pixels returns. So each thread
+// owns a frame, and they trade under the mutex.
+struct WebviewCefFrames {
+    std::mutex mutex;
+    WebviewCefFrame painted;    // written by CEF, guarded by mutex
+    bool hasUnpresentedPaint = false;  // guarded by mutex
+    WebviewCefFrame presented;  // raster thread only, stable between copy_pixels calls
+};
+
+struct WebviewCefTexture{
+    FlPixelBufferTexture parent_instance;
+    WebviewCefFrames *frames;
 };
 
 struct WebviewCefTextureClass{
@@ -22,37 +41,57 @@ G_DEFINE_TYPE(WebviewCefTexture,
 #define WEBVIEW_CEF_TEXTURE(obj) \
     (G_TYPE_CHECK_INSTANCE_CAST((obj), webview_cef_texture_get_type(), WebviewCefTexture))
 
+// Stores a BGRA frame from CEF. Called on CEF's paint thread.
+static void webview_cef_texture_paint(WebviewCefTexture *texture,
+                                      const void *bgra,
+                                      uint32_t width,
+                                      uint32_t height) {
+    WebviewCefFrames *frames = texture->frames;
+    std::lock_guard<std::mutex> lock(frames->mutex);
+    frames->painted.rgba.resize(static_cast<size_t>(width) * height * 4);
+    frames->painted.width = width;
+    frames->painted.height = height;
+    webview_cef::SwapBufferFromBgraToRgba(frames->painted.rgba.data(), bgra, width, height);
+    frames->hasUnpresentedPaint = true;
+}
+
+// Called on Flutter's raster thread, which reads @out_buffer until its next
+// call here.
 static gboolean webview_cef_texture_copy_pixels(FlPixelBufferTexture *texture,
                                                 const uint8_t **out_buffer,
                                                 uint32_t *width,
                                                 uint32_t *height,
                                                 GError **error) {
-    // This method is called on Render Thread. Be careful with your
-    // cross-thread operation.
-
-    // @width and @height are initially stored the canvas size in Flutter.
-
-    // You must prepare your pixel buffer in RGBA format.
-    // So you may do some format conversion first if your original pixel
-    // buffer is not in RGBA format.
-    WebviewCefTexture *_texture = WEBVIEW_CEF_TEXTURE(texture);
-    if(_texture == nullptr){
-        return TRUE;
+    WebviewCefFrames *frames = WEBVIEW_CEF_TEXTURE(texture)->frames;
+    {
+        std::lock_guard<std::mutex> lock(frames->mutex);
+        if (frames->hasUnpresentedPaint) {
+            std::swap(frames->painted, frames->presented);
+            frames->hasUnpresentedPaint = false;
+        }
     }
-    *out_buffer = _texture->buffer;
-    *width = _texture->width;
-    *height = _texture->height;
+    *out_buffer = frames->presented.rgba.data();
+    *width = frames->presented.width;
+    *height = frames->presented.height;
     return TRUE;
 }
 static WebviewCefTexture* webview_cef_texture_new(){
     return WEBVIEW_CEF_TEXTURE(g_object_new(webview_cef_texture_get_type(), nullptr));
 }
 
+static void webview_cef_texture_finalize(GObject *object) {
+    delete WEBVIEW_CEF_TEXTURE(object)->frames;
+    G_OBJECT_CLASS(webview_cef_texture_parent_class)->finalize(object);
+}
+
 static void webview_cef_texture_class_init(WebviewCefTextureClass *klass)
 {
+    G_OBJECT_CLASS(klass)->finalize = webview_cef_texture_finalize;
     FL_PIXEL_BUFFER_TEXTURE_CLASS(klass)->copy_pixels = webview_cef_texture_copy_pixels;
 }
-static void webview_cef_texture_init(WebviewCefTexture *self) {}
+static void webview_cef_texture_init(WebviewCefTexture *self) {
+    self->frames = new WebviewCefFrames();
+}
 
 
 #endif // WEBVIEW_CEF_TEXTURE_H_
