@@ -83,17 +83,17 @@ public:
   virtual ~WebviewTextureRenderer()
   {
     fl_texture_registrar_unregister_texture(register_, FL_TEXTURE(texture));
+    webview_cef_texture_release(texture);
     register_ = nullptr;
   }
 
   virtual void onFrame(const void *buffer, int32_t width, int32_t height) override
   {
-    texture->width = width;
-    texture->height = height;
-    const auto size = width * height * 4;
-    delete texture->buffer;
-    texture->buffer = new uint8_t[size];
-    webview_cef::SwapBufferFromBgraToRgba((void *)texture->buffer, buffer, width, height);
+    if (buffer == nullptr || width <= 0 || height <= 0)
+    {
+      return;
+    }
+    webview_cef_texture_paint(texture, buffer, width, height);
     fl_texture_registrar_mark_texture_frame_available(register_, FL_TEXTURE(texture));
   }
   FlTextureRegistrar *register_;
