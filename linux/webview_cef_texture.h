@@ -4,6 +4,8 @@
 #include <flutter_linux/flutter_linux.h>
 #include <gtk/gtk.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -64,8 +66,10 @@ static gboolean webview_cef_texture_copy_pixels(FlPixelBufferTexture *texture,
                                                 GError **error) {
     WebviewCefFrames *frames = WEBVIEW_CEF_TEXTURE(texture)->frames;
     {
-        std::lock_guard<std::mutex> lock(frames->mutex);
-        if (frames->hasUnpresentedPaint) {
+        // Never wait for CEF to finish a paint: keep showing the last frame, as
+        // that paint will request another copy once it is done.
+        std::unique_lock<std::mutex> lock(frames->mutex, std::try_to_lock);
+        if (lock.owns_lock() && frames->hasUnpresentedPaint) {
             std::swap(frames->painted, frames->presented);
             frames->hasUnpresentedPaint = false;
         }
@@ -77,6 +81,26 @@ static gboolean webview_cef_texture_copy_pixels(FlPixelBufferTexture *texture,
 }
 static WebviewCefTexture* webview_cef_texture_new(){
     return WEBVIEW_CEF_TEXTURE(g_object_new(webview_cef_texture_get_type(), nullptr));
+}
+
+// Drops our ref to an unregistered texture, on the platform thread.
+//
+// A paint or an upload that began before the texture was unregistered can still
+// be using it, and neither holds a ref nor says when it is done. So wait far
+// longer than either takes.
+static void webview_cef_texture_release(WebviewCefTexture *texture) {
+    g_timeout_add_seconds(1, [](gpointer data) -> gboolean {
+        // Flutter deletes its GL texture in whichever context is current. Here
+        // that is GTK's, where the same name can belong to a texture of GTK's.
+        // Restore it after, as GTK can crash when no context is current.
+        GdkGLContext *context = gdk_gl_context_get_current();
+        gdk_gl_context_clear_current();
+        g_object_unref(data);
+        if (context != nullptr) {
+            gdk_gl_context_make_current(context);
+        }
+        return G_SOURCE_REMOVE;
+    }, texture);
 }
 
 static void webview_cef_texture_finalize(GObject *object) {
