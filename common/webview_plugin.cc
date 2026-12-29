@@ -41,23 +41,22 @@ namespace webview_cef {
 		uninitCallback();
 		m_handler->CloseAllBrowsers(true);
 		m_handler = nullptr;
-		if(!m_renderers.empty()){
-			m_renderers.clear();
-		}
+		std::lock_guard<std::mutex> lock(m_renderersMutex);
+		m_renderers.clear();
 	}
 
 	void WebviewPlugin::initCallback() {
 		if (!m_init)
 		{
 			m_handler->onPaintCallback = [=, this](int browserId, const void* buffer, int32_t width, int32_t height) {
-				if (m_renderers.find(browserId) != m_renderers.end() && m_renderers[browserId] != nullptr) {
-					m_renderers[browserId]->onFrame(buffer, width, height);
+				if (auto renderer = findRenderer(browserId)) {
+					renderer->onFrame(buffer, width, height);
 				}
 			};
 
 			m_handler->onAcceleratedPaintCallback = [=, this](int browserId, const void* sharedHandle, int32_t width, int32_t height, int32_t format) {
-				if (m_renderers.find(browserId) != m_renderers.end() && m_renderers[browserId] != nullptr) {
-					m_renderers[browserId]->onAcceleratedFrame(sharedHandle, width, height, format);
+				if (auto renderer = findRenderer(browserId)) {
+					renderer->onAcceleratedFrame(sharedHandle, width, height, format);
 				}
 			};
 
@@ -181,10 +180,9 @@ namespace webview_cef {
 				// raw character keys to the OS IME while a web input is focused
 				// (the IME/delta path handles text). Focus moving to a new node
 				// also ends any prior composition for that browser.
-				auto rit = m_renderers.find(nBrowserId);
-				if (rit != m_renderers.end() && rit->second) {
-					rit->second->editableFocused = bEditable;
-					rit->second->composing = false;
+				if (auto renderer = findRenderer(nBrowserId)) {
+					renderer->editableFocused = bEditable;
+					renderer->composing = false;
 				}
 				if (m_invokeFunc)
 				{
@@ -307,7 +305,10 @@ namespace webview_cef {
 			std::string url = webview_value_get_string(values);
 			m_handler->createBrowser(url, [=, this](int browserId) {
 				std::shared_ptr<WebviewTexture> renderer = m_createTextureFunc();
-				m_renderers[browserId] = renderer;
+				{
+					std::lock_guard<std::mutex> lock(m_renderersMutex);
+					m_renderers[browserId] = renderer;
+				}
 				WValue	*response = webview_value_new_list();
 				webview_value_append(response, webview_value_new_int(browserId));
 				webview_value_append(response, webview_value_new_int(renderer->textureId));
@@ -318,8 +319,11 @@ namespace webview_cef {
 		else if (name.compare("close") == 0) {
 			int browserId = int(webview_value_get_int(values));
 			m_handler->closeBrowser(browserId);
-			if(m_renderers.find(browserId) != m_renderers.end() && m_renderers[browserId] != nullptr) {
-				m_renderers[browserId].reset();
+			// Kept until the mutex is released, so its destructor runs outside it
+			std::shared_ptr<WebviewTexture> renderer = findRenderer(browserId);
+			{
+				std::lock_guard<std::mutex> lock(m_renderersMutex);
+				m_renderers.erase(browserId);
 			}
 			result(1, nullptr);
 		}
@@ -408,15 +412,15 @@ namespace webview_cef {
 		} 
 		else if (name.compare("setClientFocus") == 0) {
 			int browserId = int(webview_value_get_int(webview_value_get_list_value(values, 0)));
-			if (m_renderers.find(browserId) != m_renderers.end() && m_renderers[browserId] != nullptr) {
+			if (auto renderer = findRenderer(browserId)) {
 				bool focused = webview_value_get_bool(webview_value_get_list_value(values, 1));
-				m_renderers[browserId].get()->isFocused = focused;
+				renderer->isFocused = focused;
 				// Losing focus ends any composition: the OS IME drops marked text,
 				// but CEF's SetFocus(false) does not blur the DOM node, so no
 				// FocusedNodeChanged fires to clear it — a stale flag would then
 				// mis-route the first keys after the webview is refocused.
 				if (!focused) {
-					m_renderers[browserId].get()->composing = false;
+					renderer->composing = false;
 				}
 				m_handler->setClientFocus(browserId, focused);
 			}
@@ -614,10 +618,9 @@ namespace webview_cef {
 	{
 		m_handler->sendKeyEvent(ev);
 		if(ev.type == KEYEVENT_RAWKEYDOWN && ev.windows_key_code == 0x7B && (ev.modifiers & EVENTFLAG_CONTROL_DOWN) != 0){
-			for(auto render : m_renderers){
-				if(render.second.get()->isFocused){
-					m_handler->openDevTools(render.first);
-				}
+			int browserId = focusedBrowserId();
+			if(browserId >= 0){
+				m_handler->openDevTools(browserId);
 			}
 		}
 	}
@@ -632,17 +635,19 @@ namespace webview_cef {
 	}
 	
 	bool WebviewPlugin::getAnyBrowserFocused(){
-		for(auto render : m_renderers){
-			if(render.second != nullptr && render.second.get()->isFocused){
-				return true;
-			}
-		}
-		return false;
+		return focusedBrowserId() >= 0;
+	}
+
+	std::shared_ptr<WebviewTexture> WebviewPlugin::findRenderer(int browserId){
+		std::lock_guard<std::mutex> lock(m_renderersMutex);
+		auto it = m_renderers.find(browserId);
+		return it == m_renderers.end() ? nullptr : it->second;
 	}
 
 	int WebviewPlugin::focusedBrowserId(){
+		std::lock_guard<std::mutex> lock(m_renderersMutex);
 		for(auto& render : m_renderers){
-			if(render.second != nullptr && render.second->isFocused){
+			if(render.second->isFocused){
 				return render.first;
 			}
 		}
@@ -650,27 +655,18 @@ namespace webview_cef {
 	}
 
 	bool WebviewPlugin::isEditableFocused(){
-		int id = focusedBrowserId();
-		if(id < 0){
-			return false;
-		}
-		auto it = m_renderers.find(id);
-		return it != m_renderers.end() && it->second && it->second->editableFocused;
+		auto renderer = findRenderer(focusedBrowserId());
+		return renderer && renderer->editableFocused;
 	}
 
 	bool WebviewPlugin::isComposing(){
-		int id = focusedBrowserId();
-		if(id < 0){
-			return false;
-		}
-		auto it = m_renderers.find(id);
-		return it != m_renderers.end() && it->second && it->second->composing;
+		auto renderer = findRenderer(focusedBrowserId());
+		return renderer && renderer->composing;
 	}
 
 	void WebviewPlugin::setComposingForBrowser(int browserId, bool composing){
-		auto it = m_renderers.find(browserId);
-		if(it != m_renderers.end() && it->second){
-			it->second->composing = composing;
+		if(auto renderer = findRenderer(browserId)){
+			renderer->composing = composing;
 		}
 	}
 
