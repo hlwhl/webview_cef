@@ -5,7 +5,10 @@
 #include <sys/utsname.h>
 
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <unordered_map>
+#include <vector>
 #include <webview_plugin.h>
 #include "webview_cef_keyevent.h"
 #include "webview_cef_texture.h"
@@ -69,23 +72,77 @@ gboolean invoke_on_platform_thread(gpointer data)
 
 }  // namespace
 
+// Registered textures, reused from one browser to the next.
+//
+// A texture cannot be freed when its browser closes: Flutter's raster thread
+// may still be uploading from it and gives no signal when it is done, and its
+// GL texture can only be deleted on that thread. Reusing them caps the memory
+// at the most browsers that were ever open at once.
+class TexturePool
+{
+public:
+  explicit TexturePool(FlTextureRegistrar *registrar)
+      : registrar_(FL_TEXTURE_REGISTRAR(g_object_ref(registrar))) {}
+
+  ~TexturePool()
+  {
+    for (WebviewCefTexture *texture : idle_)
+    {
+      fl_texture_registrar_unregister_texture(registrar_, FL_TEXTURE(texture));
+    }
+    g_object_unref(registrar_);
+  }
+
+  TexturePool(const TexturePool &) = delete;
+  TexturePool &operator=(const TexturePool &) = delete;
+
+  // Called on the CEF UI thread, where browsers are created.
+  WebviewCefTexture *acquire()
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (idle_.empty())
+    {
+      WebviewCefTexture *texture = webview_cef_texture_new();
+      fl_texture_registrar_register_texture(registrar_, FL_TEXTURE(texture));
+      return texture;
+    }
+    WebviewCefTexture *texture = idle_.back();
+    idle_.pop_back();
+    webview_cef_texture_clear(texture);
+    markFrameAvailable(texture);
+    return texture;
+  }
+
+  // Called on the thread that drops the last use of a renderer: the platform
+  // thread, or the CEF UI thread when the browser was closed during a paint.
+  void release(WebviewCefTexture *texture)
+  {
+    webview_cef_texture_clear(texture);
+    std::lock_guard<std::mutex> lock(mutex_);
+    idle_.push_back(texture);
+  }
+
+  void markFrameAvailable(WebviewCefTexture *texture)
+  {
+    fl_texture_registrar_mark_texture_frame_available(registrar_, FL_TEXTURE(texture));
+  }
+
+private:
+  FlTextureRegistrar *registrar_;  // owned ref
+  std::mutex mutex_;
+  std::vector<WebviewCefTexture *> idle_;  // guarded by mutex_
+};
+
 class WebviewTextureRenderer : public webview_cef::WebviewTexture
 {
 public:
-  WebviewTextureRenderer(FlTextureRegistrar *texture_register)
+  explicit WebviewTextureRenderer(std::shared_ptr<TexturePool> pool)
+      : pool_(std::move(pool)), texture_(pool_->acquire())
   {
-    register_ = texture_register;
-    texture = webview_cef_texture_new();
-    fl_texture_registrar_register_texture(register_, FL_TEXTURE(texture));
-    textureId = (int64_t)texture;
+    textureId = (int64_t)texture_;
   }
 
-  virtual ~WebviewTextureRenderer()
-  {
-    fl_texture_registrar_unregister_texture(register_, FL_TEXTURE(texture));
-    webview_cef_texture_release(texture);
-    register_ = nullptr;
-  }
+  virtual ~WebviewTextureRenderer() { pool_->release(texture_); }
 
   virtual void onFrame(const void *buffer, int32_t width, int32_t height) override
   {
@@ -93,11 +150,13 @@ public:
     {
       return;
     }
-    webview_cef_texture_paint(texture, buffer, width, height);
-    fl_texture_registrar_mark_texture_frame_available(register_, FL_TEXTURE(texture));
+    webview_cef_texture_paint(texture_, buffer, width, height);
+    pool_->markFrameAvailable(texture_);
   }
-  FlTextureRegistrar *register_;
-  WebviewCefTexture *texture;
+
+private:
+  std::shared_ptr<TexturePool> pool_;
+  WebviewCefTexture *texture_;
 };
 
 static FlValue *encode_wavlue_to_flvalue(WValue *args)
@@ -350,9 +409,9 @@ void webview_cef_plugin_register_with_registrar(FlPluginRegistrar *registrar)
     g_idle_add_full(G_PRIORITY_DEFAULT, invoke_on_platform_thread, pending, nullptr);
   });
 
-  plugin->m_plugin->setCreateTextureFunc([=](){
-    std::shared_ptr<WebviewTextureRenderer> renderer = std::make_shared<WebviewTextureRenderer>(plugin->m_textureRegister);
-    return std::dynamic_pointer_cast<webview_cef::WebviewTexture>(renderer);
+  auto texturePool = std::make_shared<TexturePool>(plugin->m_textureRegister);
+  plugin->m_plugin->setCreateTextureFunc([texturePool]() {
+    return std::make_shared<WebviewTextureRenderer>(texturePool);
   });
 
   g_object_unref(plugin);
